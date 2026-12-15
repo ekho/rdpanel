@@ -29,3 +29,5 @@ licenses; see go.mod / web/package.json and their respective LICENSE files.
 Independent ARM64 packaging by ekho, 2026-12-15. Changes include generated
 OpenAPI types, a migration test correction and a link to the build sources.
 Exact revisions and patches: https://github.com/ekho/rdpanel
+The build updates Alpine packages and golang.org/x/crypto with its required
+Go modules. See patches/alpine.patch and patches/dependencies.patch.

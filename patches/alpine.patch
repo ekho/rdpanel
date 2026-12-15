@@ -1,0 +1,13 @@
+diff --git a/deploy/Dockerfile b/deploy/Dockerfile
+index 6b8f783..9b2546f 100644
+--- a/deploy/Dockerfile
++++ b/deploy/Dockerfile
+@@ -97,7 +97,7 @@ ARG VERSION=dev
+ ARG HBB_REPO=https://github.com/bropines/rustdesk-server
+ ARG HBB_REF=unknown
+ 
+-RUN apk add --no-cache ca-certificates tzdata
++RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata
+ 
+ COPY --from=s6 /s6root/ /
+ COPY deploy/rootfs/ /
