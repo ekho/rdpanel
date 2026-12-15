@@ -1,0 +1,13 @@
+diff --git a/web/src/pages/AboutPage.tsx b/web/src/pages/AboutPage.tsx
+index 82a11f9..270595f 100644
+--- a/web/src/pages/AboutPage.tsx
++++ b/web/src/pages/AboutPage.tsx
+@@ -165,7 +165,7 @@ export function AboutPage() {
+                     t("about.commit"),
+                     commit ? (
+                       isSha(commit) ? (
+-                        <Ext href={`${PANEL_REPO}/commit/${commit}`}>
++                        <Ext href={`https://github.com/ekho/rdpanel/tree/${commit}`}>
+                           <Mono>{commit.slice(0, 12)}</Mono>
+                         </Ext>
+                       ) : (

@@ -52,13 +52,6 @@ jobs:
       fail-fast: false
       matrix:
         database: [sqlite, postgres]
-    services:
-      postgres:
-        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ['127.0.0.1:5432:5432']
-        options: --health-cmd pg_isready --health-interval 3s --health-retries 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: {persist-credentials: false}
@@ -71,6 +64,9 @@ jobs:
         run: |
           go mod verify
           if [[ '${{ matrix.database }}' == postgres ]]; then
+            docker run -d --name testpg -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+              "postgres:16-alpine@$(jq -r .postgres ../sources.lock.json)"
+            timeout 60 bash -c 'until docker exec testpg pg_isready -h 127.0.0.1 -U postgres; do sleep 2; done'
             export RDPANEL_TEST_PG_DSN='postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable'
           else
             go vet ./...
@@ -110,3 +106,101 @@ jobs:
       - run: docker save rdpanel:tested -o image.tar
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with: {name: candidate, path: image.tar, retention-days: 2}
+
+  scan:
+    needs: image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with: {name: candidate}
+      - run: scripts/scan.sh
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: reports
+          path: |
+            scan.json
+            sbom.spdx.json
+
+  publish:
+    needs: [web, go, rust-tests, scan]
+    if: github.repository == 'ekho/rdpanel' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/ekho/rdpanel
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with: {name: candidate}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with: {name: reports}
+      - id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/ekho/rdpanel/commits/main --jq .sha)" = "$GITHUB_SHA"
+          version="$(jq -r .version sources.lock.json)-ekho.${GITHUB_SHA:0:12}"
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-ekho\.[0-9a-f]{12}$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker load -i image.tar
+          test "$(docker inspect -f '{{.Architecture}}' rdpanel:tested)" = arm64
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' rdpanel:tested)" = "$GITHUB_SHA"
+          docker tag rdpanel:tested "$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker push "$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" | tee push.log
+          digest=$(awk '/digest: sha256:/{print $3}' push.log)
+          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Verify and promote the same digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.push.outputs.version }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for delay in 2 5 10 20 40; do
+            sleep "$delay"
+            if gh attestation verify "oci://$IMAGE@$DIGEST" -R "$GITHUB_REPOSITORY" \
+              --source-digest "$GITHUB_SHA" --source-ref refs/heads/main --deny-self-hosted-runners \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build.yml"; then
+              verified=yes
+              break
+            fi
+          done
+          test "${verified:-no}" = yes
+          test "$(gh api repos/ekho/rdpanel/commits/main --jq .sha)" = "$GITHUB_SHA"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release download "v$VERSION" -p release.json
+            test "$(jq -r .image release.json)" = "$IMAGE@$DIGEST"
+            exit 0
+          fi
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          test "$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)" = "$DIGEST"
+          jq --arg image "$IMAGE@$DIGEST" --arg commit "$GITHUB_SHA" --arg version "$VERSION" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{image:$image,commit:$commit,version:$version,run:$run,platform:"linux/arm64",sources:.}' sources.lock.json > release.json
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --latest --title "RD Panel $VERSION (ARM64)" \
+            --notes "Verified image: \`$IMAGE@$DIGEST\`. Sources and build instructions: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" \
+            release.json sbom.spdx.json scan.json
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE:latest" "$IMAGE@$DIGEST"
