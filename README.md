@@ -38,9 +38,11 @@ scripts/source.sh server
 
 The original November server pin was replaced with the December dependency
 refresh. The official RustDesk commit in the lock is a tracking reference only.
-For panel 0.34.0 the migration test counts migration 32 (Telegram MFA) on
-both database engines. The OpenAPI types were regenerated with npm run gen:api.
-The About commit link points to the exact packaging source. Review and remove
+Panel 0.35.17 ships matching OpenAPI types and
+compares SQLite and PostgreSQL migration counts directly. Both have 32 migrations.
+The dependency patch keeps the Go crypto update. SQLite 1.64.0 and the
+shutdown fix for [#54](https://github.com/bropines/rdpanel/issues/54)
+come from upstream. The About commit link points to the exact packaging source. Review and remove
 a patch when upstream includes the corresponding change. Preserve LICENSE
 and NOTICE. The original source trees include their own notices.
 
